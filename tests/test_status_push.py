@@ -85,7 +85,12 @@ async def test_failing_listener_does_not_stop_the_others(monkeypatch):
 
 
 def test_status_is_requested_every_few_seconds():
-    assert device_module.STATUS_UPDATE_INTERVAL <= 5
+    from delonghi_primadonna import sensor
+
+    scan = sensor.SCAN_INTERVAL.total_seconds()
+    assert scan <= 5
+    # Below the scan interval, or a slightly early poll is throttled away.
+    assert device_module.STATUS_UPDATE_INTERVAL < scan
 
 
 class FakeClient:

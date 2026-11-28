@@ -49,8 +49,9 @@ _LOGGER = logging.getLogger(__name__)
 
 # Seconds between two status requests (0x75), see #287. Short, so that
 # turning the machine on by hand shows up within a few seconds; the request
-# is a 6-byte frame answered by one notification.
-STATUS_UPDATE_INTERVAL = 5
+# is a 6-byte frame answered by one notification. Kept below the 5 s scan
+# interval of the sensors, so a poll arriving a little early is not skipped.
+STATUS_UPDATE_INTERVAL = 4
 # Longest a status request may take before it is abandoned, so a BLE call
 # that never returns cannot block every later poll.
 STATUS_UPDATE_TIMEOUT = 20
@@ -1217,6 +1218,7 @@ class DelongiPrimadonna:
                 # what made every statistics read time out when it was
                 # sent right after a status request.
                 self._status_reply = asyncio.Event()
+                _LOGGER.debug("Status request")
                 await self._client.write_gatt_char(
                     uuid.UUID(CONTROLL_CHARACTERISTIC), bytearray(DEBUG)
                 )
