@@ -1,5 +1,6 @@
 """Sensor entities for Delonghi Primadonna."""
 
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.sensor import (SensorDeviceClass, SensorEntity,
@@ -14,6 +15,11 @@ from .base_entity import DelonghiDeviceEntity
 from .const import DOMAIN
 from .device import NOZZLE_STATE, DelongiPrimadonna
 from .machine_switch import MachineSwitch
+
+# The status sensor drives the status requests (see #287); poll it often so
+# turning the machine on shows up within seconds. The other sensors only
+# read cached values, and statistics stay throttled to one read a minute.
+SCAN_INTERVAL = timedelta(seconds=5)
 
 
 async def async_setup_entry(

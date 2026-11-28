@@ -19,6 +19,17 @@ class DelonghiDeviceEntity:
         self.device: DelongiPrimadonna = delongh_device
         self.hass = hass
 
+    async def async_added_to_hass(self) -> None:
+        """Refresh as soon as the machine reports a new status.
+
+        Without this, a status frame only showed up at the entity's next
+        poll (30 s), on top of the wait for the request itself.
+        """
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.device.add_listener(self.async_write_ha_state)
+        )
+
     @property
     def device_info(self):
         """Shared device info information"""

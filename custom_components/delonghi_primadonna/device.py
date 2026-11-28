@@ -10,6 +10,7 @@ except ImportError:  # pragma: no cover - fallback for older Home Assistant
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from binascii import crc_hqx, hexlify
 from dataclasses import dataclass
 from datetime import datetime
@@ -46,11 +47,15 @@ from .model import get_machine_model
 
 _LOGGER = logging.getLogger(__name__)
 
-# Seconds between two status requests (0x75), see #287.
-STATUS_UPDATE_INTERVAL = 25
+# Seconds between two status requests (0x75), see #287. Short, so that
+# turning the machine on by hand shows up within a few seconds; the request
+# is a 6-byte frame answered by one notification.
+STATUS_UPDATE_INTERVAL = 5
 # Longest a status request may take before it is abandoned, so a BLE call
 # that never returns cannot block every later poll.
 STATUS_UPDATE_TIMEOUT = 20
+# Longest a status request keeps the BLE lock waiting for its reply.
+STATUS_REPLY_TIMEOUT = 2
 
 
 class DeviceNotVisible(BleakError):
@@ -452,6 +457,11 @@ class DelongiPrimadonna:
         self._statistics_task: asyncio.Task | None = None
         self._status_task: asyncio.Task | None = None
         self._last_status_request: float | None = None
+        # Entities to refresh as soon as a status frame changes something,
+        # instead of waiting for their next poll.
+        self._listeners: set[Callable[[], None]] = set()
+        self._last_monitor_packet: bytes | None = None
+        self._status_reply: asyncio.Event | None = None
         self._initialization_task: asyncio.Task | None = None
         machine = get_machine_model(self.product_code)
         self.model = (
@@ -535,6 +545,23 @@ class DelongiPrimadonna:
             self._run_statistics_update(),
             "delonghi statistics update",
         )
+
+    def add_listener(
+        self, listener: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Call listener whenever a new status frame arrives.
+
+        Returns the function that removes it.
+        """
+        self._listeners.add(listener)
+        return lambda: self._listeners.discard(listener)
+
+    def _notify_listeners(self) -> None:
+        for listener in list(self._listeners):
+            try:
+                listener()
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Error refreshing an entity")
 
     def schedule_status_update(self) -> None:
         """Schedule a status request (0x75) when needed.
@@ -858,9 +885,15 @@ class DelongiPrimadonna:
         )
 
         if answer_id in [0x75, 0x70]:
+            if self._status_reply is not None:
+                self._status_reply.set()
             monitor_data = parse_monitor_data(value)
             if monitor_data:
                 self._handle_monitor_data(monitor_data, answer_id, value)
+                packet = bytes(value)
+                if packet != self._last_monitor_packet:
+                    self._last_monitor_packet = packet
+                    self._notify_listeners()
         elif answer_id == 0xA4:
             parsed = {}
             try:
@@ -1179,10 +1212,24 @@ class DelongiPrimadonna:
                         'Could not read NAME_CHARACTERISTIC: %s', error
                     )
                     self.hostname = self.name or DEFAULT_DEVICE_NAME
+                # Hold the lock until the machine has answered: a command
+                # written while it is still replying is dropped, which is
+                # what made every statistics read time out when it was
+                # sent right after a status request.
+                self._status_reply = asyncio.Event()
                 await self._client.write_gatt_char(
                     uuid.UUID(CONTROLL_CHARACTERISTIC), bytearray(DEBUG)
                 )
                 self.connected = True
+                try:
+                    await asyncio.wait_for(
+                        self._status_reply.wait(), STATUS_REPLY_TIMEOUT
+                    )
+                except asyncio.TimeoutError:
+                    _LOGGER.debug("No status reply within %s s",
+                                  STATUS_REPLY_TIMEOUT)
+                finally:
+                    self._status_reply = None
             except BleakDBusError as error:
                 self.connected = False
                 _LOGGER.warning('BleakDBusError: %s', error)
